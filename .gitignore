@@ -1,0 +1,22 @@
+# Vivado generated files
+.Xil/
+*.jou
+*.log
+*.str
+*.wdb
+*.wdf
+
+# Simulation generated files
+xsim.dir/
+work/
+*.wlf
+*.vcd
+transcript
+
+# Local environment
+.vscode/
+.idea/
+.aws/
+.env
+.env.*
+__pycache__/
