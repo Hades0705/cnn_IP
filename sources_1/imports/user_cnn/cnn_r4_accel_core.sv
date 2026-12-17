@@ -24,9 +24,11 @@ module cnn_r4_accel_core(
 );
     localparam int unsigned FINAL_TILE_VALID_LANES =
         cnn_r4_contract_pkg::LOGICAL_CLASS_COUNT - 32;
+`ifndef SYNTHESIS
     if (!cnn_r4_contract_pkg::CLASS_PROFILE_VALID) begin : g_invalid_class_profile
         $fatal(1, "Unsupported CNN class profile");
     end
+`endif
 
     logic local_rst_n,accepted_start,done_sticky,error_sticky;
     logic [7:0] first_error,event_code;

@@ -37,7 +37,7 @@ module cnn_r4_axis_ingress(
         bad_beat=(effective_mode==0 || (!packet_active && expected_bytes_i!=length) ||
             tstrb_i!=4'hf || tlast_i!=final_beat || bad_parameter || bad_padding ||
             {8'b0,beat_index}>=(length>>2) || (final_beat && !half));
-        tready_o=rst_n && !abort_i && !start_i && !inference_busy_i && !faulted && !word_valid_o;
+        tready_o=rst_n && !abort_i && !start_i && !inference_busy_i && !faulted && (!word_valid_o || (word_ready_i && !word_last));
         active_o=packet_active || half || word_valid_o;
         packet_mode_o=mode_q;
     end

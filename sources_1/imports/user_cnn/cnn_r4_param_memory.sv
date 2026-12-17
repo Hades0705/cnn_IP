@@ -6,17 +6,22 @@ module cnn_r4_param_memory(
     input logic [8:0] read_channel_i,
     output logic [127:0] record_o
 );
-    // Word0={multiplier,bias},word1={reserved,shift_config}; paired read in one edge.
-    (* ram_style="block" *) logic [63:0] lower[0:415],upper[0:415];
+    // Word0={multiplier,bias}, word1={reserved,shift_config}; pure SDP BRAM template.
+    (* ram_style = "block" *) logic [63:0] lower[0:415], upper[0:415];
+    logic [63:0] lower_q, upper_q;
+    logic read_oob_q;
+
     always_ff @(posedge clk) begin
-        if(write_i && write_word_i<832) begin
-            if(write_word_i[0]) upper[write_word_i>>1]<=write_data_i;
-            else lower[write_word_i>>1]<=write_data_i;
+        if (write_i && write_word_i < 10'd832) begin
+            if (write_word_i[0]) upper[write_word_i >> 1] <= write_data_i;
+            else                 lower[write_word_i >> 1] <= write_data_i;
         end
-        if(read_i) begin
-            if(read_channel_i<416) record_o<={upper[read_channel_i],lower[read_channel_i]};
-            else record_o<=0;
+        if (read_i) begin
+            lower_q    <= lower[read_channel_i];
+            upper_q    <= upper[read_channel_i];
+            read_oob_q <= (read_channel_i >= 9'd416);
         end
     end
-    // No reset/init of RAM. Eligibility is owned by the complete-packet flags.
+
+    assign record_o = read_oob_q ? 128'd0 : {upper_q, lower_q};
 endmodule

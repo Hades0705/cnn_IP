@@ -14,56 +14,140 @@ module cnn_r3_input_tile(
 );
     typedef enum logic [1:0] {
         EMPTY,
-        READ_REQUEST,
-        READ_CAPTURE} state_t;
+        STREAM,
+        DRAIN
+    } state_t;
 
     state_t state;
     logic [63:0] halo[0:39];
-    logic [5:0] fill;
-    logic [7:0] width_q,y_q,x_q;
-    logic [4:0] groups_q,group_q;
-    logic rgb_q,padding_q;
-    integer source_y,source_x,source_word,lookup;
-    logic padding;
+    logic [5:0] req_idx, cap_idx;
+    logic [1:0] halo_r;
+    logic [3:0] halo_c;
+    logic [7:0] width_q, y_q, x_q;
+    logic [4:0] groups_q, group_q;
+    logic [2:0] width_shift_q, group_shift_q;
+    logic rgb_q, padding_q, cap_valid;
+
+    logic signed [8:0] source_y, source_x;
+    logic in_bounds, padding;
+    logic [13:0] pixel_idx, word_idx;
+    logic [1:0] row_l;
+    logic [3:0] col_l;
+    logic [5:0] lookup;
+
+    function automatic logic [2:0] decode_width_shift(input logic [7:0] w);
+        case (w)
+            8'd128: decode_width_shift = 3'd7;
+            8'd64:  decode_width_shift = 3'd6;
+            8'd32:  decode_width_shift = 3'd5;
+            8'd16:  decode_width_shift = 3'd4;
+            8'd8:   decode_width_shift = 3'd3;
+            8'd4:   decode_width_shift = 3'd2;
+            default: decode_width_shift = 3'd0;
+        endcase
+    endfunction
+
+    function automatic logic [2:0] decode_group_shift(input logic [4:0] g);
+        case (g)
+            5'd16: decode_group_shift = 3'd4;
+            5'd8:  decode_group_shift = 3'd3;
+            5'd4:  decode_group_shift = 3'd2;
+            5'd2:  decode_group_shift = 3'd1;
+            default: decode_group_shift = 3'd0;
+        endcase
+    endfunction
 
     always_comb begin
-        source_y=int'(y_q)+int'(fill)/10-1;
-        source_x=int'(x_q)+int'(fill)%10-1;
-        source_word=(source_y*int'(width_q)+source_x)*int'(groups_q)+int'(group_q);
-        padding=(width_q==0 || groups_q==0 || group_q>=groups_q || source_word<0 ||
-            source_word>=16384 || source_y<0 || source_x<0 || source_y>=int'(width_q) || source_x>=int'(width_q));
-        memory_read_o=(state==READ_REQUEST && !padding);
-        memory_address_o=0;
-        
-        if(!padding) memory_address_o=14'(source_word);
-        lookup=(int'(position_i)/8+int'(kh_i))*10+int'(position_i)%8+int'(kw_i);
-        activation_o=0;
+        source_y = $signed({1'b0, y_q}) + $signed({7'b0, halo_r}) - 9'sd1;
+        source_x = $signed({1'b0, x_q}) + $signed({5'b0, halo_c}) - 9'sd1;
+        in_bounds = (width_q != 0) && (groups_q != 0) && (group_q < groups_q) &&
+                    !source_y[8] && !source_x[8] &&
+                    (source_y[7:0] < width_q) && (source_x[7:0] < width_q);
+        padding = !in_bounds;
 
-        if(lookup>=0 && lookup<40) activation_o=halo[lookup];
-        request_ready_o=(state==EMPTY);
+        // Power-of-2 width and groups: pure bit-shift + OR (0 DSPs, 0 /10 or %10).
+        pixel_idx = ({6'b0, source_y[7:0]} << width_shift_q) | {6'b0, source_x[7:0]};
+        word_idx  = (pixel_idx << group_shift_q) | {9'b0, group_q};
+
+        memory_read_o    = (state == STREAM) && !padding;
+        memory_address_o = in_bounds ? word_idx : 14'd0;
+
+        row_l = {1'b0, position_i[3]} + kh_i;
+        col_l = {1'b0, position_i[2:0]} + {2'b0, kw_i};
+        lookup = ({1'b0, row_l, 3'b0} + {3'b0, row_l, 1'b0}) + {2'b0, col_l};
+        activation_o = (lookup < 6'd40) ? halo[lookup] : 64'd0;
+        request_ready_o = (state == EMPTY);
     end
+
     always_ff @(posedge clk) begin
-        if(!rst_n) begin
-            state<=EMPTY;complete_o<=0;fill<=0;width_q<=0;y_q<=0;x_q<=0;
-            groups_q<=0;group_q<=0;rgb_q<=0;padding_q<=1;
+        if (!rst_n) begin
+            state         <= EMPTY;
+            complete_o    <= 1'b0;
+            req_idx       <= 6'd0;
+            cap_idx       <= 6'd0;
+            halo_r        <= 2'd0;
+            halo_c        <= 4'd0;
+            width_q       <= 8'd0;
+            y_q           <= 8'd0;
+            x_q           <= 8'd0;
+            groups_q      <= 5'd0;
+            group_q       <= 5'd0;
+            width_shift_q <= 3'd0;
+            group_shift_q <= 3'd0;
+            rgb_q         <= 1'b0;
+            padding_q     <= 1'b1;
+            cap_valid     <= 1'b0;
         end else begin
-            complete_o<=0;
-            case(state)
-                EMPTY:if(request_i) begin
-                    width_q<=width_i;y_q<=tile_y_i;x_q<=tile_x_i;
-                    groups_q<=channel_groups_i;group_q<=channel_group_i;rgb_q<=rgb_i;
-                    fill<=0;state<=READ_REQUEST;
+            complete_o <= 1'b0;
+
+            if (cap_valid) begin
+                halo[cap_idx] <= padding_q ? 64'b0 : (rgb_q ? {40'b0, memory_data_i[23:0]} : memory_data_i);
+            end
+
+            case (state)
+                EMPTY: begin
+                    cap_valid <= 1'b0;
+                    if (request_i) begin
+                        width_q       <= width_i;
+                        y_q           <= tile_y_i;
+                        x_q           <= tile_x_i;
+                        groups_q      <= channel_groups_i;
+                        group_q       <= channel_group_i;
+                        width_shift_q <= decode_width_shift(width_i);
+                        group_shift_q <= decode_group_shift(channel_groups_i);
+                        rgb_q         <= rgb_i;
+                        req_idx       <= 6'd0;
+                        halo_r        <= 2'd0;
+                        halo_c        <= 4'd0;
+                        state         <= STREAM;
+                    end
                 end
-                READ_REQUEST:begin padding_q<=padding;state<=READ_CAPTURE;end
-                READ_CAPTURE:begin
-                    halo[fill]<=padding_q?64'b0:(rgb_q?{40'b0,memory_data_i[23:0]}:memory_data_i);
-                    if(fill==39) begin complete_o<=1;state<=EMPTY;end
-                    else begin fill<=fill+1'b1;state<=READ_REQUEST;end
+                STREAM: begin
+                    padding_q <= padding;
+                    cap_idx   <= req_idx;
+                    cap_valid <= 1'b1;
+                    if (req_idx == 6'd39) begin
+                        state <= DRAIN;
+                    end else begin
+                        req_idx <= req_idx + 6'd1;
+                        if (halo_c == 4'd9) begin
+                            halo_c <= 4'd0;
+                            halo_r <= halo_r + 2'd1;
+                        end else begin
+                            halo_c <= halo_c + 4'd1;
+                        end
+                    end
                 end
-                default:state<=EMPTY;
+                DRAIN: begin
+                    cap_valid  <= 1'b0;
+                    complete_o <= 1'b1;
+                    state      <= EMPTY;
+                end
+                default: begin
+                    cap_valid <= 1'b0;
+                    state     <= EMPTY;
+                end
             endcase
         end
     end
-    // No reads may be consumed before complete_o. Fill and MAC issue do not overlap.
-    // Memory data comes from a one-cycle synchronous port; no response-ready exists.
 endmodule

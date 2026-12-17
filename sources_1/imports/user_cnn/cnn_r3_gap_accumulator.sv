@@ -5,9 +5,11 @@ module cnn_r3_gap_accumulator(
     input logic [5:0] read_class_i,
     output logic [63:0] score_o
 );
+`ifndef SYNTHESIS
     if (!cnn_r4_contract_pkg::CLASS_PROFILE_VALID) begin : g_invalid_class_profile
         $fatal(1, "Unsupported CNN class profile");
     end
+`endif
 
     logic signed [63:0] sums[0:cnn_r4_contract_pkg::LOGICAL_CLASS_COUNT-1];
 
